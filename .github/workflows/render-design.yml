@@ -1,0 +1,108 @@
+name: Render design to MP4
+
+# Renders an Amadezing design (layers + motion) to MP4 by loading its frame page and capturing every frame.
+# Dispatched by Amadezing (POST /api/video/export or /api/agent/video/render) with a short-lived signed token.
+# Install: copy to .github/workflows/ in the render repo. Secrets: SUPABASE_SERVICE_ROLE_KEY, VIDEO_RENDER_SECRET.
+
+on:
+  workflow_dispatch:
+    inputs:
+      design_id:
+        description: "Amadezing design id"
+        required: true
+        type: string
+      token:
+        description: "Signed frame page token (expires in an hour)"
+        required: true
+        type: string
+      origin:
+        description: "Amadezing origin, e.g. https://amadezing.com"
+        required: true
+        type: string
+      request_id:
+        description: "Amadezing video request id to attach the finished video to"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-design
+  cancel-in-progress: false
+
+jobs:
+  render:
+    name: Capture frames and encode
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Mask the token
+        env:
+          TOKEN: ${{ inputs.token }}
+        run: echo "::add-mask::$TOKEN"
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+      - name: Install Playwright (scratch directory)
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw"
+          cd "$RUNNER_TEMP/pw"
+          npm init -y >/dev/null
+          npm i --no-save playwright@1
+          npx playwright install --with-deps chromium
+          echo "PLAYWRIGHT_MODULE_DIR=$RUNNER_TEMP/pw/node_modules" >> "$GITHUB_ENV"
+      - name: Render (the script only accepts amadezing.com frame pages)
+        env:
+          ORIGIN: ${{ inputs.origin }}
+          DESIGN_ID: ${{ inputs.design_id }}
+          TOKEN: ${{ inputs.token }}
+        run: node scripts/video/render-design.mjs --url "${ORIGIN}/render/video/${DESIGN_ID}?k=${TOKEN}" --out "$RUNNER_TEMP/out"
+      - name: Upload to Supabase Storage
+        id: upload
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          for f in explainer.mp4 explainer-stills.png; do
+            url=$(node scripts/video/upload-to-supabase.mjs --file "$RUNNER_TEMP/out/$f" --dest "${{ github.run_id }}/$f")
+            case "$f" in
+              explainer.mp4) echo "video_url=$url" >> "$GITHUB_OUTPUT" ;;
+              explainer-stills.png) echo "poster_url=$url" >> "$GITHUB_OUTPUT" ;;
+            esac
+          done
+      - name: Attach the video to the Amadezing request
+        env:
+          REQUEST_ID: ${{ inputs.request_id }}
+          VIDEO_URL: ${{ steps.upload.outputs.video_url }}
+          POSTER_URL: ${{ steps.upload.outputs.poster_url }}
+          VIDEO_RENDER_SECRET: ${{ secrets.VIDEO_RENDER_SECRET }}
+          ORIGIN: ${{ inputs.origin }}
+        run: |
+          case "$ORIGIN" in
+            https://amadezing.com|https://www.amadezing.com) ;;
+            *) echo "Refusing to call back to an unknown origin"; exit 0 ;;
+          esac
+          jq -n --arg id "$REQUEST_ID" --arg v "$VIDEO_URL" --arg p "$POSTER_URL" '{requestId:$id, videoUrl:$v, posterUrl:$p}' \
+            | curl -sS -f -X POST "$ORIGIN/api/agent/video/complete" \
+                -H "Authorization: Bearer $VIDEO_RENDER_SECRET" -H "Content-Type: application/json" --data-binary @-
+      - name: Tell Amadezing the render failed
+        if: ${{ failure() }}
+        env:
+          REQUEST_ID: ${{ inputs.request_id }}
+          VIDEO_RENDER_SECRET: ${{ secrets.VIDEO_RENDER_SECRET }}
+          ORIGIN: ${{ inputs.origin }}
+        run: |
+          case "$ORIGIN" in
+            https://amadezing.com|https://www.amadezing.com) ;;
+            *) echo "Refusing to call back to an unknown origin"; exit 0 ;;
+          esac
+          jq -n --arg id "$REQUEST_ID" '{requestId:$id, error:"The render failed. Try again."}' \
+            | curl -sS -X POST "$ORIGIN/api/agent/video/complete" \
+                -H "Authorization: Bearer $VIDEO_RENDER_SECRET" -H "Content-Type: application/json" --data-binary @- || true
