@@ -40,6 +40,34 @@ export const PALETTES = {
 
 export const SITES = Object.keys(PALETTES);
 
+const hexRgb = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+const rgbHex = (c) => `#${c.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}`;
+const mixRgb = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+
+/** Same derivation as brandPalette() in src/legacy/lib/video/brand.ts (a test compares them). */
+export function paletteFromBrand(brand) {
+  const bg = hexRgb(brand.bg);
+  const white = [255, 255, 255];
+  return {
+    name: brand.name.toUpperCase(),
+    bg: rgbHex(bg),
+    panel: rgbHex(mixRgb(bg, white, 0.12)),
+    text: "#ffffff",
+    muted: rgbHex(mixRgb(white, bg, 0.2)),
+    accent: brand.accent.toLowerCase(),
+    accentText: rgbHex(bg),
+    track: rgbHex(mixRgb(bg, white, 0.25)),
+  };
+}
+
+/** The palette of a storyboard: its brand when it has one, else the built-in site palette. */
+export function paletteFor(storyboard) {
+  if (storyboard.brand) return paletteFromBrand(storyboard.brand);
+  const p = PALETTES[storyboard.site];
+  if (!p) throw new Error(`Unknown site "${storyboard.site}" and no brand`);
+  return p;
+}
+
 /** Foreground/background pairs that carry text or icons; each must be >= 4.5:1 (checked in tests). */
 export const PALETTE_TEXT_PAIRS = [
   ["text", "bg"],

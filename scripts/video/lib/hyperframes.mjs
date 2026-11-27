@@ -1,7 +1,7 @@
 // Storyboard -> HyperFrames project (https://github.com/heygen-com/hyperframes): one index.html with a paused
 // GSAP timeline on window.__timelines. Pure and deterministic: same storyboard + preset = same bytes.
 // HyperFrames renders it frame by frame in headless Chrome; scene timing comes from data-start/data-duration.
-import { PALETTES, esc } from "./draw.mjs";
+import { esc, paletteFor } from "./draw.mjs";
 
 export const HYPERFRAMES_VERSION = "0.9.102";
 export const WIDTH = 1080;
@@ -37,8 +37,7 @@ export function deriveLayouts(storyboard) {
 
 const r2 = (n) => Math.round(n * 100) / 100;
 
-function colors(site, presetName) {
-  const p = PALETTES[site];
+function colors(p, presetName) {
   const preset = PRESETS[presetName];
   if (preset.ground === "accent") return { bg: p.accent, bg2: p.accent, ink: p.accentText, accent: p.accentText, chip: p.bg, chipInk: p.accent };
   if (preset.ground === "panel") return { bg: p.panel, bg2: p.panel, ink: p.text, accent: p.accent, chip: p.accent, chipInk: p.accentText };
@@ -52,14 +51,14 @@ function enterTween(kind, sel, at) {
 }
 
 export function buildHyperframesHtml(storyboard, presetName = "clean") {
-  if (!PALETTES[storyboard.site]) throw new Error(`unknown site ${storyboard.site}`);
+  const palette = paletteFor(storyboard); // throws for an unknown site without a brand
   const preset = PRESETS[presetName];
   if (!preset) throw new Error(`unknown preset ${presetName} (use ${PRESET_NAMES.join(", ")})`);
-  const c = colors(storyboard.site, presetName);
+  const c = colors(palette, presetName);
   const layouts = deriveLayouts(storyboard);
   const total = storyboard.scenes.reduce((s, x) => s + x.seconds, 0);
-  const brand = PALETTES[storyboard.site].name;
-  const url = SITE_URLS[storyboard.site] ?? "";
+  const brand = palette.name;
+  const url = storyboard.brand?.url ?? SITE_URLS[storyboard.site] ?? "";
   let cursor = 0;
   const sections = [];
   const tweens = [];

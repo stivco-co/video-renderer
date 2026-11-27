@@ -16,6 +16,8 @@ export const LIMITS = {
   maxDescriptionChars: 300,
 };
 export const SITES = ["petducator", "betuber"];
+export const SITE_SLUG = /^[a-z0-9][a-z0-9-]{1,31}$/;
+const HEX = /^#[0-9a-fA-F]{6}$/;
 export const MODES = ["explainer", "promo"];
 export const MAX_DECODED_BYTES = 64 * 1024;
 
@@ -41,7 +43,17 @@ export function validateStoryboardShape(input) {
   if (!isPlainObject(input)) return { ok: false, issues: ["storyboard must be a JSON object"] };
 
   if (!MODES.includes(input.mode)) issues.push(`mode must be one of: ${MODES.join(", ")}`);
-  if (!SITES.includes(input.site)) issues.push(`site must be one of: ${SITES.join(", ")}`);
+  if (typeof input.site !== "string" || !SITE_SLUG.test(input.site)) issues.push("site must be a short lowercase slug");
+  let brand;
+  if (input.brand !== undefined) {
+    const b = input.brand;
+    if (!isPlainObject(b) || typeof b.name !== "string" || !b.name.trim() || b.name.length > 24) issues.push("brand.name must be 1..24 characters");
+    else if (!HEX.test(b.bg) || !HEX.test(b.accent)) issues.push("brand.bg and brand.accent must be #rrggbb colors");
+    else {
+      brand = { name: b.name.trim(), bg: b.bg, accent: b.accent };
+      if (typeof b.url === "string" && b.url.trim()) brand.url = b.url.trim().slice(0, 60);
+    }
+  } else if (!SITES.includes(input.site)) issues.push(`site "${input.site}" needs a brand (name and colors)`);
   textIssue(input.title, "title", LIMITS.maxTitleChars, issues);
 
   if (!Array.isArray(input.scenes)) {
@@ -81,6 +93,7 @@ export function validateStoryboardShape(input) {
     storyboard: {
       mode: input.mode,
       site: input.site,
+      ...(brand ? { brand } : {}),
       title: input.title.trim(),
       scenes: input.scenes.map((s) => ({
         index: s.index,
