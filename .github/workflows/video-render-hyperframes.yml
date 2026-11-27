@@ -1,0 +1,119 @@
+name: Video render (HyperFrames)
+
+# Same input and outputs as video-render.yml, but one job renders the whole storyboard with HyperFrames
+# (HTML + GSAP -> MP4) instead of one Playwright job per scene. Install it once like the other workflow:
+#   cp scripts/video/workflow/video-render-hyperframes.yml .github/workflows/
+#   gh workflow run video-render-hyperframes.yml -f storyboard_b64="$(base64 -w0 storyboard.json)" -f confirm=RENDER -f preset=clean
+# The storyboard is DATA: decoded and validated by validate-storyboard.mjs, passed as a file, never put in a shell command.
+
+on:
+  workflow_dispatch:
+    inputs:
+      storyboard_b64:
+        description: "Base64 of the storyboard JSON"
+        required: true
+        type: string
+      confirm:
+        description: "Type RENDER to confirm."
+        required: true
+        type: string
+      preset:
+        description: "Style preset: clean, bold or calm"
+        required: false
+        default: clean
+        type: choice
+        options: [clean, bold, calm]
+      request_id:
+        description: "Amadezing video request id. When set, the finished video is attached to it (needs VIDEO_RENDER_SECRET)."
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: video-render-hyperframes
+  cancel-in-progress: false
+
+jobs:
+  render:
+    name: Render with HyperFrames
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Require confirm=RENDER
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "RENDER" ]; then
+            echo "::error::confirm must be exactly RENDER. Nothing was rendered."
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+      - name: Decode and validate the storyboard
+        env:
+          STORYBOARD_B64: ${{ inputs.storyboard_b64 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/plan"
+          node scripts/video/validate-storyboard.mjs --env STORYBOARD_B64 --out "$RUNNER_TEMP/plan/storyboard.json"
+      - name: Render
+        env:
+          PRESET: ${{ inputs.preset }}
+        run: node scripts/video/render-hyperframes.mjs --storyboard "$RUNNER_TEMP/plan/storyboard.json" --out "$RUNNER_TEMP/out" --preset "$PRESET"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: explainer
+          path: |
+            ${{ runner.temp }}/out/explainer.mp4
+            ${{ runner.temp }}/out/explainer-preview.gif
+            ${{ runner.temp }}/out/explainer-stills.png
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload to Supabase Storage
+        id: upload
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          {
+            echo "### Public URLs (Supabase Storage, bucket agent-videos)"
+            for f in explainer.mp4 explainer-preview.gif explainer-stills.png; do
+              url=$(node scripts/video/upload-to-supabase.mjs --file "$RUNNER_TEMP/out/$f" --dest "${{ github.run_id }}/$f")
+              echo "- $f: $url"
+              case "$f" in
+                explainer.mp4) echo "video_url=$url" >> "$GITHUB_OUTPUT" ;;
+                explainer-stills.png) echo "poster_url=$url" >> "$GITHUB_OUTPUT" ;;
+              esac
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Attach the video to the Amadezing request
+        if: ${{ inputs.request_id != '' }}
+        env:
+          REQUEST_ID: ${{ inputs.request_id }}
+          VIDEO_URL: ${{ steps.upload.outputs.video_url }}
+          POSTER_URL: ${{ steps.upload.outputs.poster_url }}
+          VIDEO_RENDER_SECRET: ${{ secrets.VIDEO_RENDER_SECRET }}
+          ORIGIN: ${{ vars.AMADEZING_ORIGIN || 'https://amadezing.com' }}
+        run: |
+          jq -n --arg id "$REQUEST_ID" --arg v "$VIDEO_URL" --arg p "$POSTER_URL" '{requestId:$id, videoUrl:$v, posterUrl:$p}' \
+            | curl -sS -f -X POST "$ORIGIN/api/agent/video/complete" \
+                -H "Authorization: Bearer $VIDEO_RENDER_SECRET" -H "Content-Type: application/json" --data-binary @-
+      - name: Tell Amadezing the render failed
+        if: ${{ failure() && inputs.request_id != '' }}
+        env:
+          REQUEST_ID: ${{ inputs.request_id }}
+          VIDEO_RENDER_SECRET: ${{ secrets.VIDEO_RENDER_SECRET }}
+          ORIGIN: ${{ vars.AMADEZING_ORIGIN || 'https://amadezing.com' }}
+        run: |
+          jq -n --arg id "$REQUEST_ID" '{requestId:$id, error:"The render failed. Try again."}' \
+            | curl -sS -X POST "$ORIGIN/api/agent/video/complete" \
+                -H "Authorization: Bearer $VIDEO_RENDER_SECRET" -H "Content-Type: application/json" --data-binary @- || true
